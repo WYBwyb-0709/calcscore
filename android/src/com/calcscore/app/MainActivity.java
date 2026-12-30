@@ -61,9 +61,12 @@ public class MainActivity extends Activity {
 
     private static final int REQ_PICK_AUDIO = 1001;
     private static final int REQ_INSTALL_PERMISSION = 1002;
-    // 静态版本清单：无 GitHub API 速率限制，几百字节、CDN 缓存
-    private static final String UPDATE_MANIFEST =
-            "https://raw.githubusercontent.com/WYBwyb-0709/calcscore/main/update.json";
+    // 静态版本清单：无 GitHub API 速率限制，几百字节；多源回退兼顾国内网络
+    private static final String[] UPDATE_MANIFESTS = {
+            "https://cdn.jsdelivr.net/gh/WYBwyb-0709/calcscore@main/update.json",
+            "https://raw.githubusercontent.com/WYBwyb-0709/calcscore/main/update.json",
+            "https://github.com/WYBwyb-0709/calcscore/raw/main/update.json"
+    };
     private static final String APK_PREFIX =
             "https://github.com/WYBwyb-0709/calcscore/releases/download/";
     private static final long CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000;
@@ -587,35 +590,38 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    /** 读取 update.json；只接受本仓库 GitHub Release 的 APK 链接 */
+    /** 依次尝试多个静态源读取 update.json；只接受本仓库 GitHub Release 的 APK 链接 */
     private static String[] fetchManifest() {
-        HttpURLConnection c = null;
-        try {
-            c = (HttpURLConnection) new URL(UPDATE_MANIFEST).openConnection();
-            c.setConnectTimeout(6000);
-            c.setReadTimeout(8000);
-            c.setRequestProperty("User-Agent", "CalcScore-Android");
-            c.setRequestProperty("Cache-Control", "no-cache");
-            if (c.getResponseCode() != 200) {
-                return null;
-            }
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            copy(c.getInputStream(), bos);
-            JSONObject o = new JSONObject(new String(bos.toByteArray(), StandardCharsets.UTF_8));
-            String ver = cleanVersion(o.optString("version", ""));
-            String url = o.optString("url", "");
-            String notes = o.optString("notes", "");
-            if (ver.isEmpty() || !url.startsWith(APK_PREFIX) || !url.endsWith(".apk")) {
-                return null;
-            }
-            return new String[]{ver, url, notes};
-        } catch (Exception e) {
-            return null;
-        } finally {
-            if (c != null) {
-                c.disconnect();
+        for (String manifestUrl : UPDATE_MANIFESTS) {
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(manifestUrl).openConnection();
+                c.setConnectTimeout(5000);
+                c.setReadTimeout(6000);
+                c.setRequestProperty("User-Agent", "CalcScore-Android");
+                c.setRequestProperty("Cache-Control", "no-cache");
+                if (c.getResponseCode() != 200) {
+                    continue;
+                }
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                copy(c.getInputStream(), bos);
+                JSONObject o = new JSONObject(new String(bos.toByteArray(), StandardCharsets.UTF_8));
+                String ver = cleanVersion(o.optString("version", ""));
+                String url = o.optString("url", "");
+                String notes = o.optString("notes", "");
+                if (ver.isEmpty() || !url.startsWith(APK_PREFIX) || !url.endsWith(".apk")) {
+                    continue;
+                }
+                return new String[]{ver, url, notes};
+            } catch (Exception e) {
+                // 换下一个镜像源
+            } finally {
+                if (c != null) {
+                    c.disconnect();
+                }
             }
         }
+        return null;
     }
 
     private String currentVersion() {
