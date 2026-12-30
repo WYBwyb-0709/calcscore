@@ -1,8 +1,12 @@
 package com.calcscore.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ContentValues;
+import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -17,6 +21,7 @@ import android.graphics.pdf.PdfDocument;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.webkit.DownloadListener;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -24,10 +29,14 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.Toast;
+
+import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -51,8 +60,17 @@ public class MainActivity extends Activity {
     private static native int nativeStartServer();
 
     private static final int REQ_PICK_AUDIO = 1001;
+    private static final int REQ_INSTALL_PERMISSION = 1002;
+    // 静态版本清单：无 GitHub API 速率限制，几百字节、CDN 缓存
+    private static final String UPDATE_MANIFEST =
+            "https://raw.githubusercontent.com/WYBwyb-0709/calcscore/main/update.json";
+    private static final String APK_PREFIX =
+            "https://github.com/WYBwyb-0709/calcscore/releases/download/";
+    private static final long CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000;
+
     private WebView web;
     private ValueCallback<Uri[]> filePathCallback;
+    private File pendingApk;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -101,6 +119,10 @@ public class MainActivity extends Activity {
             }
 
             private boolean handleUrl(String url) {
+                if (url != null && url.contains("/update/check")) {
+                    checkUpdate(true);
+                    return true;
+                }
                 if (url != null && url.contains("/download/")) {
                     new Thread(new Runnable() {
                         @Override
@@ -149,11 +171,35 @@ public class MainActivity extends Activity {
             }
         });
         web.loadUrl("http://127.0.0.1:" + port + "/");
+        // 冷启动静默检查一次，之后每 24 小时最多一次；有更新才提示
+        checkUpdate(false);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (pendingApk != null && pendingApk.isFile()
+                && (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls())) {
+            File apk = pendingApk;
+            pendingApk = null;
+            installApk(apk);
+        }
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_INSTALL_PERMISSION) {
+            pendingApk = (pendingApk != null && pendingApk.isFile()) ? pendingApk : null;
+            if (pendingApk != null) {
+                File apk = pendingApk;
+                pendingApk = null;
+                installApk(apk);
+            } else if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                uiToast("未授予安装权限，无法自动更新");
+            }
+            return;
+        }
         if (requestCode != REQ_PICK_AUDIO || filePathCallback == null) {
             return;
         }
@@ -474,6 +520,253 @@ public class MainActivity extends Activity {
         int n;
         while ((n = in.read(buf)) > 0) {
             out.write(buf, 0, n);
+        }
+    }
+
+    /* ---------------- 自动更新：GitHub Releases 静态清单 → 下载 APK → 系统安装 ---------------- */
+
+    private void uiToast(final String msg) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private void tintDialog(AlertDialog d) {
+        int[] ids = {AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEUTRAL, AlertDialog.BUTTON_NEGATIVE};
+        for (int id : ids) {
+            Button b = d.getButton(id);
+            if (b != null) {
+                b.setTextColor(Color.parseColor("#7b3fc4"));
+            }
+        }
+    }
+
+    /** manual=true 时忽略 24 小时节流，立即检查并反馈结果 */
+    private void checkUpdate(final boolean manual) {
+        final SharedPreferences sp = getSharedPreferences("update", MODE_PRIVATE);
+        long last = sp.getLong("last_check", 0);
+        if (!manual && System.currentTimeMillis() - last < CHECK_INTERVAL_MS) {
+            return;
+        }
+        sp.edit().putLong("last_check", System.currentTimeMillis()).apply();
+        if (manual) {
+            uiToast("正在检查更新…");
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String[] manifest = fetchManifest();
+                if (manifest == null) {
+                    if (manual) {
+                        uiToast("检查失败：无法读取更新信息");
+                    }
+                    return;
+                }
+                final String ver = manifest[0];
+                final String notes = manifest[2];
+                String cur = currentVersion();
+                if (compareVersion(ver, cur) <= 0) {
+                    if (manual) {
+                        uiToast("当前已是最新版本 v" + cur);
+                    }
+                    return;
+                }
+                if (ver.equals(sp.getString("skip_version", ""))) {
+                    return;
+                }
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        showUpdateDialog(ver, notes, manifest[1]);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /** 读取 update.json；只接受本仓库 GitHub Release 的 APK 链接 */
+    private static String[] fetchManifest() {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(UPDATE_MANIFEST).openConnection();
+            c.setConnectTimeout(6000);
+            c.setReadTimeout(8000);
+            c.setRequestProperty("User-Agent", "CalcScore-Android");
+            c.setRequestProperty("Cache-Control", "no-cache");
+            if (c.getResponseCode() != 200) {
+                return null;
+            }
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            copy(c.getInputStream(), bos);
+            JSONObject o = new JSONObject(new String(bos.toByteArray(), StandardCharsets.UTF_8));
+            String ver = cleanVersion(o.optString("version", ""));
+            String url = o.optString("url", "");
+            String notes = o.optString("notes", "");
+            if (ver.isEmpty() || !url.startsWith(APK_PREFIX) || !url.endsWith(".apk")) {
+                return null;
+            }
+            return new String[]{ver, url, notes};
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (c != null) {
+                c.disconnect();
+            }
+        }
+    }
+
+    private String currentVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "0.0.0";
+        }
+    }
+
+    private static String cleanVersion(String s) {
+        String v = s.trim().replaceFirst("^[vV]", "");
+        return v.matches("[0-9]+(\\.[0-9]+)*") ? v : "";
+    }
+
+    /** 逐段比较 x.y.z 版本号，返回 >0 表示 a 比 b 新 */
+    private static int compareVersion(String a, String b) {
+        String[] pa = a.split("\\.");
+        String[] pb = b.split("\\.");
+        int n = Math.max(pa.length, pb.length);
+        for (int i = 0; i < n; i++) {
+            int x = i < pa.length ? parseInt(pa[i]) : 0;
+            int y = i < pb.length ? parseInt(pb[i]) : 0;
+            if (x != y) {
+                return x > y ? 1 : -1;
+            }
+        }
+        return 0;
+    }
+
+    private static int parseInt(String s) {
+        try {
+            return Integer.parseInt(s);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private void showUpdateDialog(final String ver, final String notes, final String url) {
+        String msg = (notes == null || notes.isEmpty() ? "性能优化与问题修复" : notes)
+                + "\n\n是否现在下载并安装？";
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("发现新版本 v" + ver)
+                .setMessage(msg)
+                .setPositiveButton("立即更新", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        downloadApk(ver, url);
+                    }
+                })
+                .setNeutralButton("忽略此版本", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        getSharedPreferences("update", MODE_PRIVATE)
+                                .edit().putString("skip_version", ver).apply();
+                    }
+                })
+                .setNegativeButton("稍后", null)
+                .show();
+        tintDialog(d);
+    }
+
+    private void downloadApk(final String ver, final String url) {
+        uiToast("正在下载更新 v" + ver + "…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                HttpURLConnection c = null;
+                try {
+                    File dir = new File(getCacheDir(), "update");
+                    if (!dir.exists() && !dir.mkdirs()) {
+                        throw new Exception("无法创建更新目录");
+                    }
+                    File tmp = new File(dir, "update-" + ver + ".part");
+                    final File apk = new File(dir, "update-" + ver + ".apk");
+                    c = (HttpURLConnection) new URL(url).openConnection();
+                    c.setConnectTimeout(8000);
+                    c.setReadTimeout(30000);
+                    c.setRequestProperty("User-Agent", "CalcScore-Android");
+                    if (c.getResponseCode() != 200) {
+                        throw new Exception("下载失败 HTTP " + c.getResponseCode());
+                    }
+                    FileOutputStream fo = new FileOutputStream(tmp);
+                    copy(c.getInputStream(), fo);
+                    fo.close();
+                    if (tmp.length() < 200000) {
+                        throw new Exception("更新包不完整");
+                    }
+                    FileInputStream fi = new FileInputStream(tmp);
+                    int b1 = fi.read();
+                    int b2 = fi.read();
+                    fi.close();
+                    if (b1 != 'P' || b2 != 'K') {
+                        throw new Exception("更新包格式错误");
+                    }
+                    if (apk.exists() && !apk.delete()) {
+                        throw new Exception("无法覆盖旧更新包");
+                    }
+                    if (!tmp.renameTo(apk)) {
+                        throw new Exception("无法保存更新包");
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            installApk(apk);
+                        }
+                    });
+                } catch (final Exception e) {
+                    uiToast("更新失败：" + e.getMessage());
+                } finally {
+                    if (c != null) {
+                        c.disconnect();
+                    }
+                }
+            }
+        }).start();
+    }
+
+    private void installApk(final File apk) {
+        if (apk == null || !apk.isFile()) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            pendingApk = apk;
+            AlertDialog d = new AlertDialog.Builder(this)
+                    .setTitle("需要安装权限")
+                    .setMessage("请允许「计算器谱工坊」安装未知应用，以完成自动更新。")
+                    .setPositiveButton("去设置", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            try {
+                                Intent it = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+                                it.setData(Uri.parse("package:" + getPackageName()));
+                                startActivityForResult(it, REQ_INSTALL_PERMISSION);
+                            } catch (Exception e) {
+                                uiToast("无法打开安装权限设置");
+                            }
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            tintDialog(d);
+            return;
+        }
+        Intent it = new Intent(Intent.ACTION_VIEW);
+        it.setDataAndType(ApkProvider.uriFor(apk), "application/vnd.android.package-archive");
+        it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(it);
+        } catch (Exception e) {
+            uiToast("无法打开安装器：" + e.getMessage());
         }
     }
 

@@ -131,6 +131,7 @@ fn handle(req: &mut Request, cache: &Arc<Mutex<Cache>>) -> Response<Cursor<Vec<u
     match req.method() {
         Method::Get => match path.as_str() {
             "/" => html(200, ui::render_home()),
+            "/update/check" => html(200, ui::render_home()),
             "/health" => text(200, "ok"),
             _ if path.starts_with("/wav/") => serve_wav(&path, cache),
             _ if path.starts_with("/download/") => serve_download(&path, cache),

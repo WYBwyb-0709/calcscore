@@ -35,12 +35,13 @@ mkdir -p "$BUILD/compiled"
   --manifest "$ROOT/android/AndroidManifest.xml" \
   --java "$BUILD/gen" \
   --min-sdk-version 24 --target-sdk-version 34 \
-  --version-code 2 --version-name 1.0.1
+  --version-code "${VERSION_CODE:-3}" --version-name "${VERSION_NAME:-1.0.2}"
 
 javac --release 8 -cp "$JAR" -d "$BUILD/classes" \
   "$BUILD/gen/com/calcscore/app/R.java" \
   "$ROOT/android/src/com/calcscore/app/MainActivity.java" \
-  "$ROOT/android/src/com/calcscore/app/AudioProvider.java"
+  "$ROOT/android/src/com/calcscore/app/AudioProvider.java" \
+  "$ROOT/android/src/com/calcscore/app/ApkProvider.java"
 "$BT/d8" --lib "$JAR" --min-api 24 --output "$BUILD/classes" \
   "$BUILD/classes/com/calcscore/app/"*.class
 

@@ -218,6 +218,8 @@ pub fn render_home() -> String {
 <h3>算法流程 / PIPELINE</h3>\
 <p class=\"copy\">解码重采样 → 2048 点 FFT 与频谱白化 → 谐波匹配多基频估计（最多 4 音） → \
 谱通量起音检测与自相关 BPM → 调性识别与最优移调 → 声部跟踪与节拍量化 → 键谱生成与蜂鸣音色试听。</p>\
+<h3>版本 / VERSION</h3>\
+<a class=\"btn ghost\" href=\"/update/check\">检查更新 · v1.0.2</a>\
 </div></div>",
         header = header(),
         keys = key_reference(),

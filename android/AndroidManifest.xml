@@ -5,6 +5,8 @@
     <!-- 必需：Android 内核对任何 AF_INET socket 创建强制校验此权限（即使绑定 127.0.0.1）。
          缺失时 socket() 返回 EACCES，本地计算服务无法启动。 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 自动更新：Android 8+ 安装下载 APK 需要此权限（运行时由系统引导授权） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
@@ -29,6 +31,13 @@
         <provider
             android:name=".AudioProvider"
             android:authorities="com.calcscore.app.audio"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <!-- 自动更新：以 content:// 暴露私有缓存中的待安装 APK -->
+        <provider
+            android:name=".ApkProvider"
+            android:authorities="com.calcscore.app.apk"
             android:exported="false"
             android:grantUriPermissions="true" />
     </application>

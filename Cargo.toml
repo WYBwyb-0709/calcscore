@@ -1,6 +1,6 @@
 [package]
 name = "calcscore"
-version = "1.0.0"
+version = "1.0.2"
 edition = "2021"
 description = "音频转计算器谱 · Rust 轻量后端 + 纯 HTML/CSS 移动端界面"
 

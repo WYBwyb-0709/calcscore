@@ -1,0 +1,46 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: 恢复签名密钥
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "缺少 secrets.KEYSTORE_B64，无法保持与已安装版本相同的签名" >&2
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > android/calcscore.jks
+
+      - name: 构建三 ABI APK
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VER="${TAG#v}"
+          CODE="$(echo "$VER" | awk -F. '{print ($1*100+$2)*100+$3}')"
+          VERSION_CODE="$CODE" VERSION_NAME="$VER" bash android/build_apk.sh
+
+      - name: 发布 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" calcscore.apk \
+            --title "$TAG" \
+            --generate-notes
