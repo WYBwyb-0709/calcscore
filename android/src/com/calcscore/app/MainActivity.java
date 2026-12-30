@@ -22,6 +22,7 @@ import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.util.Log;
 import android.webkit.DownloadListener;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -74,6 +75,7 @@ public class MainActivity extends Activity {
     private WebView web;
     private ValueCallback<Uri[]> filePathCallback;
     private File pendingApk;
+    private static volatile String lastManifestError = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -123,6 +125,7 @@ public class MainActivity extends Activity {
 
             private boolean handleUrl(String url) {
                 if (url != null && url.contains("/update/check")) {
+                    Log.d("CalcUpdate", "check button clicked");
                     checkUpdate(true);
                     return true;
                 }
@@ -555,6 +558,7 @@ public class MainActivity extends Activity {
             return;
         }
         sp.edit().putLong("last_check", System.currentTimeMillis()).apply();
+        Log.d("CalcUpdate", "check manual=" + manual + " local=" + currentVersion());
         if (manual) {
             uiToast("正在检查更新…");
         }
@@ -564,13 +568,16 @@ public class MainActivity extends Activity {
                 final String[] manifest = fetchManifest();
                 if (manifest == null) {
                     if (manual) {
-                        uiToast("检查失败：无法读取更新信息");
+                        uiToast("cert".equals(lastManifestError)
+                                ? "检查失败：证书校验异常，请检查系统时间或网络"
+                                : "检查失败：无法读取更新信息");
                     }
                     return;
                 }
                 final String ver = manifest[0];
                 final String notes = manifest[2];
                 String cur = currentVersion();
+                Log.d("CalcUpdate", "remote=" + ver + " local=" + cur);
                 if (compareVersion(ver, cur) <= 0) {
                     if (manual) {
                         uiToast("当前已是最新版本 v" + cur);
@@ -600,7 +607,9 @@ public class MainActivity extends Activity {
                 c.setReadTimeout(6000);
                 c.setRequestProperty("User-Agent", "CalcScore-Android");
                 c.setRequestProperty("Cache-Control", "no-cache");
-                if (c.getResponseCode() != 200) {
+                int code = c.getResponseCode();
+                Log.d("CalcUpdate", "manifest " + manifestUrl + " HTTP " + code);
+                if (code != 200) {
                     continue;
                 }
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -610,10 +619,14 @@ public class MainActivity extends Activity {
                 String url = o.optString("url", "");
                 String notes = o.optString("notes", "");
                 if (ver.isEmpty() || !url.startsWith(APK_PREFIX) || !url.endsWith(".apk")) {
+                    Log.d("CalcUpdate", "invalid manifest content");
                     continue;
                 }
                 return new String[]{ver, url, notes};
             } catch (Exception e) {
+                Log.d("CalcUpdate", "manifest fail " + manifestUrl + ": " + e.getMessage());
+                lastManifestError = e instanceof java.security.cert.CertPathValidatorException
+                        || e instanceof javax.net.ssl.SSLHandshakeException ? "cert" : "net";
                 // 换下一个镜像源
             } finally {
                 if (c != null) {
@@ -685,6 +698,7 @@ public class MainActivity extends Activity {
     }
 
     private void downloadApk(final String ver, final String url) {
+        Log.d("CalcUpdate", "download " + ver + " " + url);
         uiToast("正在下载更新 v" + ver + "…");
         new Thread(new Runnable() {
             @Override
@@ -723,6 +737,7 @@ public class MainActivity extends Activity {
                     if (!tmp.renameTo(apk)) {
                         throw new Exception("无法保存更新包");
                     }
+                    Log.d("CalcUpdate", "downloaded " + apk.length() + " bytes");
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
@@ -730,6 +745,7 @@ public class MainActivity extends Activity {
                         }
                     });
                 } catch (final Exception e) {
+                    Log.d("CalcUpdate", "download fail: " + e.getMessage());
                     uiToast("更新失败：" + e.getMessage());
                 } finally {
                     if (c != null) {
@@ -744,6 +760,7 @@ public class MainActivity extends Activity {
         if (apk == null || !apk.isFile()) {
             return;
         }
+        Log.d("CalcUpdate", "install " + apk.getName());
         if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
             pendingApk = apk;
             AlertDialog d = new AlertDialog.Builder(this)
