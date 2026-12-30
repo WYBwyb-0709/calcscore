@@ -1,0 +1,8 @@
+/target/
+/android/build/
+/android/calcscore.jks
+*.apk
+*.apk.idsig
+*.aab
+*.jks
+*.keystore

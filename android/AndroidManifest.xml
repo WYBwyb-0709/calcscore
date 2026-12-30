@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.calcscore.app">
+
+    <!-- 必需：Android 内核对任何 AF_INET socket 创建强制校验此权限（即使绑定 127.0.0.1）。
+         缺失时 socket() 返回 EACCES，本地计算服务无法启动。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:usesCleartextTraffic="true"
+        android:theme="@style/AppTheme">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 以 content:// 暴露已复制到私有缓存的音频，避免 file:// 在 Android 7+ 受限 -->
+        <provider
+            android:name=".AudioProvider"
+            android:authorities="com.calcscore.app.audio"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>
